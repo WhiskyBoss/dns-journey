@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DNS 解析之旅 — 遞迴查詢模擬器</title>
+<style>
+:root{--bg:#0d1420;--card:#16202f;--card2:#1b293c;--ink:#e8eef6;--mut:#93a5bb;--acc:#ffb347;--acc2:#4fc3f7;--ok:#66bb6a;--bad:#ef5350;--line:#2a3a50}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 4px;max-width:1060px;margin:auto}h1{font-size:1.55rem;margin:0 0 4px}header p{color:var(--mut);margin:0}
+main{max-width:1060px;margin:auto;padding:14px 16px 30px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.card h2{font-size:1.05rem;margin:0 0 10px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+input[type=text],select{background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:10px 12px;font-size:1rem}
+input[type=text]{flex:1 1 220px;min-width:0}
+button{background:var(--acc);color:#231600;border:0;border-radius:9px;padding:10px 16px;font-size:.95rem;font-weight:700;cursor:pointer}
+button.ghost{background:var(--card2);color:var(--ink);border:1px solid var(--line);font-weight:600}
+button:disabled{opacity:.45;cursor:default}
+.chip{background:var(--card2);border:1px solid var(--line);color:var(--acc2);border-radius:999px;padding:4px 11px;font-size:.83rem;cursor:pointer}
+.chip:hover{border-color:var(--acc2)}
+#diagram{display:flex;align-items:stretch;gap:0;overflow-x:auto;padding:8px 2px}
+.node{flex:1 0 118px;text-align:center;background:var(--card2);border:2px solid var(--line);border-radius:12px;padding:10px 6px;transition:border-color .25s,background .25s}
+.node .ico{font-size:1.5rem}.node b{display:block;font-size:.9rem}.node span{font-size:.74rem;color:var(--mut)}
+.node.active{border-color:var(--acc);background:#2a2416}.node.hit{border-color:var(--ok);background:#16281a}.node.err{border-color:var(--bad)}
+.arrow{flex:0 0 26px;align-self:center;text-align:center;color:var(--mut);font-size:1.05rem}
+.arrow.active{color:var(--acc)}
+ol#steps{margin:0;padding-left:1.4em}ol#steps li{margin:7px 0;color:var(--mut)}
+ol#steps li.shown{color:var(--ink)}ol#steps li.cur{background:#2a2416;border-radius:8px;padding:4px 8px;margin-left:-8px}
+.tag{display:inline-block;font-size:.72rem;font-weight:700;border-radius:6px;padding:1px 7px;margin-right:6px;vertical-align:1px}
+.tag.q{background:#173a4d;color:var(--acc2)}.tag.r{background:#3d2f10;color:var(--acc)}.tag.c{background:#1d3a22;color:var(--ok)}.tag.e{background:#3d1a1a;color:var(--bad)}
+.lat{color:var(--mut);font-size:.82rem;white-space:nowrap}
+table{width:100%;border-collapse:collapse;font-size:.88rem}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mut);font-weight:600}.mono{font-family:ui-monospace,Menlo,Consolas,monospace;word-break:break-all}
+.ttlbar{height:6px;background:var(--card2);border-radius:3px;min-width:70px}.ttlbar i{display:block;height:100%;background:var(--ok);border-radius:3px}
+.grid2{display:grid;gap:14px}@media(min-width:820px){.grid2{grid-template-columns:1.25fr 1fr}}
+#result{font-size:1rem}.big{font-size:1.25rem;font-weight:800}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.mut{color:var(--mut);font-size:.88rem}
+footer{max-width:1060px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:.85rem}
+details summary{cursor:pointer;color:var(--acc2)}
+</style>
+</head>
+<body>
+<header>
+<h1>🧭 DNS 解析之旅</h1>
+<p>輸入網域，看查詢如何一步步走過 Stub → 遞迴解析器 → Root → TLD → 權威伺服器，並親手體驗快取與 TTL。</p>
+</header>
+<main>
+<section class="card">
+<h2>查詢</h2>
+<div class="row">
+<input type="text" id="domain" value="www.example.com" aria-label="網域名稱" autocomplete="off" spellcheck="false">
+<select id="rtype" aria-label="紀錄類型">
+<option>A</option><option>AAAA</option><option>CNAME</option><option>MX</option><option>TXT</option>
+</select>
+<button id="btnQuery">查詢（自動播放）</button>
+<button id="btnStep" class="ghost">逐步模式</button>
+<button id="btnNext" class="ghost" disabled>下一步 ▶</button>
+<button id="btnClear" class="ghost">清除快取</button>
+</div>
+<div class="row" id="presets" style="margin-top:10px"></div>
+<p class="mut">試試：先查一次 <span class="mono">www.example.com</span>（CNAME 連鎖），再查第二次看快取命中；或查不存在的名稱看 NXDOMAIN 與負快取。</p>
+<div id="diagram" aria-label="解析路徑圖"></div>
+<div id="result" aria-live="polite"></div>
+</section>
+
+<div class="grid2">
+<section class="card">
+<h2>查詢步驟</h2>
+<ol id="steps"><li class="mut">尚未查詢。</li></ol>
+</section>
+<section class="card">
+<h2>遞迴解析器快取 <span class="mut" id="cacheCount"></span></h2>
+<div style="overflow-x:auto"><table>
+<thead><tr><th>名稱 / 類型</th><th>值</th><th>剩餘 TTL</th></tr></thead>
+<tbody id="cacheBody"><tr><td colspan="3" class="mut">快取是空的。</td></tr></tbody>
+</table></div>
+<p class="mut">TTL 每秒倒數；歸零的紀錄會被移除，下次查詢就得重新走完整條路。NXDOMAIN 也會被負快取 60 秒（SOA TTL）。</p>
+</section>
+</div>
+
+<section class="card">
+<h2>內建區域資料庫（Zone Database）</h2>
+<div id="zoneView"></div>
+<details><summary>這台模擬器簡化了什麼？</summary>
+<ul class="mut">
+<li>真實世界有 13 組 Root 伺服器位址、數百個 TLD、任播（anycast）與 DNSSEC 驗證；這裡每個層級只畫一台代表伺服器。</li>
+<li>延遲是依層級設定的示範值加固定雜湊抖動，不是實測網路。</li>
+<li>只快取最終答案、CNAME 與負回應；真實解析器也會快取委派（NS）紀錄，之後常可跳過 Root／TLD。</li>
+<li>不模擬 UDP/TCP 封包、EDNS、截斷重試（TC bit）與 DNS over HTTPS/TLS。</li>
+<li>所有 IP 都是 RFC 5737 文件保留位址（192.0.2.0/24 等），不會真的連出去。</li>
+</ul></details>
+</section>
+</main>
+<footer>
+<p><strong>免責聲明：</strong>本頁為教育用途的 DNS 模擬器，內建區域資料為虛構示範，不連線任何真實 DNS 伺服器；簡化之處已於上方註明。實際解析行為請以 RFC 1034／1035 與你的解析器實作為準。</p>
+</footer>
+
+<script>
+"use strict";
+/* ---------- Built-in zone database ---------- */
+const ZONES = {
+  "example.com": { ns:"ns1.example.com", records:{
+    "example.com":     {A:[{value:"192.0.2.1",ttl:300}], AAAA:[{value:"2001:db8::1",ttl:300}],
+                        MX:[{value:"10 mail.example.com",ttl:600}], TXT:[{value:"\"v=spf1 -all\"",ttl:600}]},
+    "www.example.com": {CNAME:[{value:"web.example.net",ttl:180}]},
+    "blog.example.com":{CNAME:[{value:"www.example.com",ttl:180}]},
+    "mail.example.com":{A:[{value:"192.0.2.25",ttl:300}]},
+    "api.example.com": {A:[{value:"192.0.2.50",ttl:60}], AAAA:[{value:"2001:db8::50",ttl:60}]},
+    "loop.example.com":{CNAME:[{value:"loop2.example.com",ttl:120}]},
+    "loop2.example.com":{CNAME:[{value:"loop.example.com",ttl:120}]}
+  }},
+  "example.net": { ns:"ns1.example.net", records:{
+    "example.net":     {A:[{value:"198.51.100.1",ttl:300}], MX:[{value:"10 mail.example.net",ttl:600}]},
+    "web.example.net": {A:[{value:"198.51.100.7",ttl:120}], AAAA:[{value:"2001:db8:1::7",ttl:120}]},
+    "mail.example.net":{A:[{value:"198.51.100.25",ttl:300}]}
+  }},
+  "example.tw": { ns:"ns1.example.tw", records:{
+    "example.tw":      {A:[{value:"203.0.113.1",ttl:300}], TXT:[{value:"\"hello from taiwan\"",ttl:300}]},
+    "www.example.tw":  {A:[{value:"203.0.113.8",ttl:240}], AAAA:[{value:"2001:db8:2::8",ttl:240}]},
+    "shop.example.tw": {CNAME:[{value:"www.example.tw",ttl:240}]}
+  }},
+  "example.org": { ns:"ns1.example.org", records:{
+    "example.org":     {A:[{value:"192.0.2.200",ttl:3600}], MX:[{value:"20 mail.example.org",ttl:3600}]},
+    "mail.example.org":{A:[{value:"192.0.2.201",ttl:3600}]}
+  }}
+};
+const TLDS = { com:"a.gtld-servers.net", net:"a.gtld-servers.net", org:"a0.org.afilias-nst.info", tw:"a.dns.tw" };
+const NEGATIVE_TTL = 60, MAX_CNAME_HOPS = 8;
+const BASE_LATENCY = { stub:2, root:28, tld:34, auth:19 };
+
+function hashStr(s){ let h=2166136261; for(let i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,16777619);} return (h>>>0); }
+function latency(kind, name){ return BASE_LATENCY[kind] + (hashStr(kind+":"+name) % 13); }
+
+function normalizeName(raw){
+  if(typeof raw!=="string") return null;
+  let n = raw.trim().toLowerCase().replace(/\.$/,"");
+  if(!n || n.length>253) return null;
+  const labels = n.split(".");
+  if(labels.length<2) return null;
+  for(const l of labels){ if(!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(l)) return null; }
+  return n;
+}
+function zoneOf(name){ // longest suffix present in ZONES
+  const labels=name.split(".");
+  for(let i=0;i<labels.length-1;i++){ const z=labels.slice(i).join("."); if(ZONES[z]) return z; }
+  return null;
+}
+
+/* ---------- Cache: key "name|TYPE" -> {records, expiresAt, negative} ---------- */
+function createCache(){ return { entries:new Map(),
+  get(name,type,now){ const e=this.entries.get(name+"|"+type);
+    if(!e) return null;
+    if(now>=e.expiresAt){ this.entries.delete(name+"|"+type); return null; }
+    return e; },
+  put(name,type,records,now){ if(!records.length) return;
+    const ttl=Math.min.apply(null,records.map(r=>r.ttl));
+    this.entries.set(name+"|"+type,{records:records.map(r=>({value:r.value,ttl:r.ttl})),
+      storedAt:now, ttl:ttl, expiresAt:now+ttl, negative:false}); },
+  putNegative(name,type,now){ this.entries.set(name+"|"+type,{records:[],storedAt:now,
+      ttl:NEGATIVE_TTL, expiresAt:now+NEGATIVE_TTL, negative:true}); },
+  prune(now){ for(const [k,e] of this.entries) if(now>=e.expiresAt) this.entries.delete(k); },
+  clear(){ this.entries.clear(); },
+  list(now){ this.prune(now); return [...this.entries.entries()].map(([k,e])=>{
+    const [name,type]=k.split("|");
+    return {name,type,records:e.records,negative:e.negative,remaining:Math.max(0,Math.ceil(e.expiresAt-now)),ttl:e.ttl};})
+    .sort((a,b)=>a.name.localeCompare(b.name)||a.type.localeCompare(b.type)); }
+};}
+
+/* ---------- Resolver engine (pure given cache + now seconds) ---------- */
+function resolve(rawName, type, cache, now){
+  type=(type||"A").toUpperCase(); now=(now==null?Date.now()/1000:now);
+  cache=cache||createCache();
+  const name=normalizeName(rawName);
+  const steps=[]; let total=0;
+  const step=(from,to,kind,msg,lat,extra)=>{ steps.push(Object.assign({from,to,kind,msg,latencyMs:lat},extra||{})); total+=lat; };
+  if(!name){ return {status:"FORMERR",name:rawName,type,steps,answer:[],totalLatencyMs:0,cacheHit:false,
+    error:"名稱格式不正確（需為合法網域，如 www.example.com）"}; }
+  step("stub","recursive","query",`Stub 解析器向遞迴解析器查詢 ${name} ${type}（RD=1，請幫我查到底）`,latency("stub",name));
+  const chain=[]; let current=name, hops=0, cacheHit=false;
+  while(true){
+    /* cache check for requested type, then for a cached CNAME */
+    const hit=cache.get(current,type,now);
+    if(hit){
+      cacheHit=true;
+      if(hit.negative){ step("recursive","recursive","cache",`快取命中負回應：${current} ${type} 先前查無此名（NXDOMAIN，剩餘 ${Math.ceil(hit.expiresAt-now)} 秒）`,1);
+        step("recursive","stub","error",`回覆 Stub：NXDOMAIN（來自負快取）`,latency("stub",name));
+        return {status:"NXDOMAIN",name,type,steps,answer:[],chain,totalLatencyMs:total,cacheHit}; }
+      step("recursive","recursive","cache",`快取命中：${current} ${type} → ${hit.records.map(r=>r.value).join(", ")}（剩餘 TTL ${Math.ceil(hit.expiresAt-now)} 秒），免走 Root／TLD／權威`,1);
+      const answer=chain.concat(hit.records.map(r=>({name:current,type,value:r.value,ttl:Math.ceil(hit.expiresAt-now)})));
+      step("recursive","stub","answer",`回覆 Stub：${answer.map(a=>a.name+" "+a.type+" "+a.value).join("；")}`,latency("stub",name));
+      return {status:"NOERROR",name,type,steps,answer,chain,totalLatencyMs:total,cacheHit};
+    }
+    if(type!=="CNAME"){
+      const chit=cache.get(current,"CNAME",now);
+      if(chit && !chit.negative){
+        cacheHit=true; const target=chit.records[0].value;
+        step("recursive","recursive","cache",`快取命中 CNAME：${current} → ${target}，接著解析目標`,1);
+        chain.push({name:current,type:"CNAME",value:target,ttl:Math.ceil(chit.expiresAt-now)});
+        if(++hops>MAX_CNAME_HOPS) return cnameLoop();
+        current=target; continue;
+      }
+    }
+    /* iterative resolution: root -> TLD -> authoritative */
+    const labels=current.split("."), tld=labels[labels.length-1];
+    step("recursive","root","query",`遞迴解析器問 Root（.）：${current} ${type} 在哪？`,latency("root",current));
+    if(!TLDS[tld]){
+      step("root","recursive","error",`Root 回覆：NXDOMAIN — 頂級域 .${tld} 不存在`,latency("root",current));
+      cache.putNegative(current,type,now);
+      step("recursive","stub","error",`回覆 Stub：NXDOMAIN（已負快取 ${NEGATIVE_TTL} 秒）`,latency("stub",name));
+      return {status:"NXDOMAIN",name,type,steps,answer:[],chain,totalLatencyMs:total,cacheHit};
+    }
+    step("root","recursive","referral",`Root 回覆轉介（referral）：.${tld} 請問 ${TLDS[tld]}`,latency("root",current));
+    const zone=zoneOf(current);
+    step("recursive","tld","query",`遞迴解析器問 .${tld} TLD 伺服器（${TLDS[tld]}）：${current} ${type} 在哪？`,latency("tld",current));
+    if(!zone){
+      const sld=labels.slice(-2).join(".");
+      step("tld","recursive","error",`TLD 回覆：NXDOMAIN — ${sld} 未註冊`,latency("tld",current));
+      cache.putNegative(current,type,now);
+      step("recursive","stub","error",`回覆 Stub：NXDOMAIN（已負快取 ${NEGATIVE_TTL} 秒）`,latency("stub",name));
+      return {status:"NXDOMAIN",name,type,steps,answer:[],chain,totalLatencyMs:total,cacheHit};
+    }
+    step("tld","recursive","referral",`TLD 回覆轉介：${zone} 的權威伺服器是 ${ZONES[zone].ns}`,latency("tld",current));
+    step("recursive","auth","query",`遞迴解析器問權威伺服器 ${ZONES[zone].ns}：${current} ${type}？`,latency("auth",current));
+    const node=ZONES[zone].records[current];
+    if(!node){
+      step("auth","recursive","error",`權威伺服器回覆：NXDOMAIN — ${zone} 區域內沒有 ${current}（附 SOA，負快取 ${NEGATIVE_TTL} 秒）`,latency("auth",current));
+      cache.putNegative(current,type,now);
+      step("recursive","stub","error",`回覆 Stub：NXDOMAIN`,latency("stub",name));
+      return {status:"NXDOMAIN",name,type,steps,answer:[],chain,totalLatencyMs:total,cacheHit};
+    }
+    if(node.CNAME && type!=="CNAME"){
+      const target=node.CNAME[0].value;
+      step("auth","recursive","answer",`權威伺服器回覆：${current} 是別名 CNAME → ${target}（TTL ${node.CNAME[0].ttl}），需繼續解析目標`,latency("auth",current));
+      cache.put(current,"CNAME",node.CNAME,now);
+      chain.push({name:current,type:"CNAME",value:target,ttl:node.CNAME[0].ttl});
+      if(++hops>MAX_CNAME_HOPS) return cnameLoop();
+      current=target; continue;
+    }
+    const recs=node[type];
+    if(!recs){
+      step("auth","recursive","error",`權威伺服器回覆：NOERROR 但無 ${type} 紀錄（NODATA，名稱存在、類型不存在）`,latency("auth",current));
+      cache.putNegative(current,type,now);
+      step("recursive","stub","error",`回覆 Stub：NODATA（${current} 沒有 ${type} 紀錄）`,latency("stub",name));
+      return {status:"NODATA",name,type,steps,answer:[],chain,totalLatencyMs:total,cacheHit};
+    }
+    step("auth","recursive","answer",`權威伺服器回覆答案：${recs.map(r=>current+" "+type+" "+r.value+"（TTL "+r.ttl+"）").join("；")}`,latency("auth",current));
+    cache.put(current,type,recs,now);
+    const answer=chain.concat(recs.map(r=>({name:current,type,value:r.value,ttl:r.ttl})));
+    step("recursive","stub","answer",`遞迴解析器快取答案並回覆 Stub：${answer.map(a=>a.name+" "+a.type+" "+a.value).join("；")}`,latency("stub",name));
+    return {status:"NOERROR",name,type,steps,answer,chain,totalLatencyMs:total,cacheHit};
+  }
+  function cnameLoop(){
+    step("recursive","stub","error",`偵測到 CNAME 迴圈（超過 ${MAX_CNAME_HOPS} 跳），回覆 SERVFAIL`,latency("stub",name));
+    return {status:"SERVFAIL",name,type,steps,answer:[],chain,totalLatencyMs:total,cacheHit,
+      error:"CNAME chain too long / loop"};
+  }
+}
+
+/* ---------- UI ---------- */
+const NODES=[["stub","💻","你的裝置","Stub 解析器"],["recursive","🔁","遞迴解析器","快取在這裡"],
+  ["root","🌐","Root 根伺服器","."],["tld","🏷️","TLD 伺服器",".com / .tw …"],["auth","📚","權威伺服器","區域資料"]];
+const $=id=>document.getElementById(id);
+const state={cache:createCache(), result:null, shown:0, timer:null};
+$("diagram").innerHTML=NODES.map((n,i)=>(i?'<div class="arrow" id="arr'+i+'">⇄</div>':"")+
+  `<div class="node" id="node-${n[0]}"><div class="ico">${n[1]}</div><b>${n[2]}</b><span>${n[3]}</span></div>`).join("");
+const PRESETS=[["www.example.com","A"],["blog.example.com","A"],["example.com","MX"],["example.com","TXT"],
+  ["api.example.com","AAAA"],["shop.example.tw","A"],["nope.example.com","A"],["www.notregistered.com","A"],["loop.example.com","A"]];
+$("presets").innerHTML=PRESETS.map((p,i)=>`<button class="chip" data-i="${i}">${p[0]} ${p[1]}</button>`).join("");
+$("presets").addEventListener("click",e=>{const b=e.target.closest(".chip");if(!b)return;
+  const p=PRESETS[+b.dataset.i];$("domain").value=p[0];$("rtype").value=p[1];run(true);});
+$("zoneView").innerHTML=Object.keys(ZONES).map(z=>{
+  const rows=Object.entries(ZONES[z].records).flatMap(([n,types])=>
+    Object.entries(types).flatMap(([t,rs])=>rs.map(r=>`<tr><td class="mono">${n}</td><td>${t}</td><td class="mono">${r.value}</td><td>${r.ttl}s</td></tr>`))).join("");
+  return `<p class="mut" style="margin:12px 0 4px"><b>${z}</b>（權威：${ZONES[z].ns}）</p>
+  <div style="overflow-x:auto"><table><thead><tr><th>名稱</th><th>類型</th><th>值</th><th>TTL</th></tr></thead><tbody>${rows}</tbody></table></div>`;}).join("");
+
+const KIND_TAG={query:["q","查詢"],referral:["r","轉介"],answer:["c","答案"],cache:["c","快取"],error:["e","錯誤"]};
+function renderSteps(){
+  const r=state.result; if(!r) return;
+  $("steps").innerHTML=r.steps.map((s,i)=>{
+    const t=KIND_TAG[s.kind]||["q",s.kind];
+    const cls=i<state.shown?"shown":(i===state.shown?"cur":"");
+    const vis=i<=state.shown;
+    return `<li class="${cls}" style="${vis?"":"opacity:.35"}"><span class="tag ${t[0]}">${t[1]}</span>${s.msg} <span class="lat">+${s.latencyMs} ms</span></li>`;}).join("");
+  NODES.forEach(n=>$("node-"+n[0]).className="node");
+  const s=r.steps[Math.min(state.shown,r.steps.length-1)];
+  if(s){ [s.from,s.to].forEach(id=>{const el=$("node-"+id); if(el) el.classList.add(s.kind==="cache"?"hit":s.kind==="error"?"err":"active");}); }
+  const done=state.shown>=r.steps.length-1;
+  $("btnNext").disabled=done;
+  if(done) renderResult(); else $("result").innerHTML='<span class="mut">解析進行中…（第 '+(state.shown+1)+' / '+r.steps.length+' 步）</span>';
+  renderCache();
+}
+function renderResult(){
+  const r=state.result;
+  const head=r.status==="NOERROR"
+    ? `<span class="big ok">✅ ${r.answer[r.answer.length-1].value}</span>`
+    : `<span class="big bad">⛔ ${r.status}</span>${r.error?' <span class="mut">'+r.error+"</span>":""}`;
+  $("result").innerHTML=`<p style="margin:10px 0 2px">${head}</p>
+    <p class="mut" style="margin:0">${r.name} ${r.type} · 共 ${r.steps.length} 步 · 總延遲約 <b>${r.totalLatencyMs} ms</b>${r.cacheHit?' · <span class="ok">快取命中</span>':""}${r.chain&&r.chain.length?" · CNAME 連鎖 "+r.chain.length+" 跳":""}</p>`;
+}
+function renderCache(){
+  const now=Date.now()/1000, list=state.cache.list(now);
+  $("cacheCount").textContent=list.length?`（${list.length} 筆）`:"";
+  $("cacheBody").innerHTML=list.length?list.map(e=>`<tr>
+    <td class="mono">${e.name}<br><span class="mut">${e.type}</span></td>
+    <td class="mono">${e.negative?'<span class="bad">NXDOMAIN（負快取）</span>':e.records.map(r=>r.value).join("<br>")}</td>
+    <td>${e.remaining}s<div class="ttlbar"><i style="width:${Math.round(100*e.remaining/e.ttl)}%"></i></div></td></tr>`).join("")
+    :'<tr><td colspan="3" class="mut">快取是空的。</td></tr>';
+}
+function run(auto){
+  clearInterval(state.timer);
+  state.result=resolve($("domain").value,$("rtype").value,state.cache,Date.now()/1000);
+  state.shown=0; renderSteps();
+  if(auto){ state.timer=setInterval(()=>{ if(state.shown<state.result.steps.length-1){state.shown++;renderSteps();}
+    else clearInterval(state.timer); },650); }
+}
+$("btnQuery").onclick=()=>run(true);
+$("btnStep").onclick=()=>run(false);
+$("btnNext").onclick=()=>{ if(state.result&&state.shown<state.result.steps.length-1){state.shown++;renderSteps();} };
+$("btnClear").onclick=()=>{ state.cache.clear(); renderCache(); };
+$("domain").addEventListener("keydown",e=>{ if(e.key==="Enter") run(true); });
+setInterval(renderCache,1000); renderCache();
+
+window.__app={resolve,createCache,normalizeName,zoneOf,ZONES,TLDS,NEGATIVE_TTL,MAX_CNAME_HOPS,state,
+  runQuery:(n,t)=>{ $("domain").value=n; if(t)$("rtype").value=t; run(false);
+    state.shown=state.result.steps.length-1; renderSteps(); return state.result; }};
+</script>
+</body>
+</html>
